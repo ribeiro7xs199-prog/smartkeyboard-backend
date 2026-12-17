@@ -1,0 +1,2 @@
+# Driver PostgreSQL usado quando DATABASE_URL estiver configurada (Supabase).
+psycopg[binary]>=3.2,<4
