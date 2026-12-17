@@ -1,6 +1,6 @@
 # SmartKeyboard AI — Backend
 
-Backend do SmartKeyboard AI: sessões, créditos, IA real via provedor compatível com OpenAI,
+Backend do SmartKeyboard AI: sessões, créditos, IA real via Gemini Interactions API ou provedor compatível com OpenAI,
 histórico (ledger) e validação de compras do Google Play. Usa SQLite apenas em desenvolvimento/testes locais.
 Em produção, quando `DATABASE_URL` está definida, utiliza PostgreSQL do Supabase por meio de `psycopg`
 (arquivo `requirements.txt`). As bibliotecas `google-auth` e `google-api-python-client` são opcionais e
@@ -27,7 +27,11 @@ HTTPS configurada pelo usuário em *Ajustes › Serviço de IA e backend*.
 ## 2. Início rápido
 
 ```bash
-# 1) Chave do provedor de IA (exemplo com endpoint compatível com OpenAI)
+# Opção recomendada: Gemini Interactions API
+export GEMINI_API_KEY="sua-chave-gemini"
+export GEMINI_MODEL="gemini-4-hydrogen"
+
+# Alternativa: provedor compatível com OpenAI
 export AI_API_KEY="sua-chave-do-provedor"
 export AI_API_BASE_URL="https://api.openai.com/v1"   # sem /chat/completions no final
 export AI_MODEL="gpt-4o-mini"
@@ -70,15 +74,17 @@ NDJSON chegar ao cliente em tempo real (`proxy_buffering off;`).
 | `PORT` | não | Porta (padrão `8000`). |
 | `SMARTKEYBOARD_DB` | não | Caminho do arquivo SQLite (padrão `backend/data/smartkeyboard.db`). |
 | `SMARTKEYBOARD_CONFIG` | não | Caminho de um `config.json` alternativo (padrão `backend/config.json`). |
-| `AI_API_KEY` | para IA | Chave do provedor de IA. Nunca vai para o app. |
+| `GEMINI_API_KEY` | para Gemini | Chave da Gemini API. Tem prioridade sobre o provedor OpenAI-compatible e nunca vai para o app. |
+| `GEMINI_MODEL` | não | Modelo Gemini (padrão: `gemini-4-hydrogen`). |
+| `AI_API_KEY` | para IA alternativa | Chave do provedor compatível com OpenAI. Nunca vai para o app. |
 | `AI_API_BASE_URL` | para IA | Base da API compatível com OpenAI (o backend chama `POST {base}/chat/completions`). |
 | `AI_MODEL` | para IA | Nome do modelo. |
 | `AI_PROVIDER_NAME` | não | Nome exibido em `/v1/config` (padrão do `config.json`: `openai-compatible`). |
 | `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` | para compras | Caminho para o arquivo JSON da conta de serviço **ou** o próprio JSON em uma linha. |
 | `GOOGLE_PLAY_PACKAGE_NAME` | não | Pacote do app (padrão do `config.json`: `com.smartkeyboard.app`). |
 
-A IA só é considerada configurada quando `AI_API_KEY`, `AI_API_BASE_URL` e `AI_MODEL` estão
-preenchidos. As compras só são consideradas configuradas quando `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`
+A IA é considerada configurada quando `GEMINI_API_KEY` está preenchida (usando `GEMINI_MODEL` ou o padrão),
+ou quando `AI_API_KEY`, `AI_API_BASE_URL` e `AI_MODEL` estão preenchidos para o provedor alternativo. As compras só são consideradas configuradas quando `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`
 está preenchido, o pacote está definido e as bibliotecas `google-auth` e `google-api-python-client`
 estão importáveis.
 
@@ -361,3 +367,13 @@ SQLite temporário e injeta um provedor de IA e um verificador Google Play simul
 consultas reais à Google Play Developer API (requer conta de serviço e app publicado com produtos
 ativos). Esses caminhos usam os mesmos contratos exercitados pelos mocks; valide-os em homologação
 antes de publicar.
+
+
+## Ativar Gemini API no Render
+
+Adicione nas variáveis de ambiente do serviço:
+
+- `GEMINI_API_KEY`: sua chave da Gemini API (não coloque no APK nem no GitHub).
+- `GEMINI_MODEL`: opcional; padrão `gemini-4-hydrogen`, conforme a documentação usada na integração.
+
+Quando `GEMINI_API_KEY` estiver presente, o backend seleciona automaticamente a Gemini Interactions API (`POST https://generativelanguage.googleapis.com/v1beta/interactions`). A chave é enviada no cabeçalho `x-goog-api-key`; as chamadas usam `store: false`. Se a variável não estiver definida, o provedor OpenAI-compatible anterior continua disponível.

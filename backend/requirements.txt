@@ -1,2 +1,5 @@
 # Driver PostgreSQL usado quando DATABASE_URL estiver configurada (Supabase).
 psycopg[binary]>=3.2,<4
+
+# Integração REST com Gemini usa apenas a biblioteca padrão; SDK opcional:
+# google-genai>=1.0.0

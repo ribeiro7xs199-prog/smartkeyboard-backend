@@ -366,13 +366,99 @@ class OpenAiCompatibleProvider:
         return content
 
 
+class GeminiInteractionsProvider:
+    """Cliente REST para a Gemini Interactions API (chave mantida no backend)."""
+
+    def __init__(self, api_key, model="gemini-4-hydrogen", timeout=60.0):
+        self.api_key = (api_key or "").strip()
+        self.model = (model or "gemini-4-hydrogen").strip()
+        self.name = "gemini-interactions"
+        self.timeout = float(timeout)
+
+    @property
+    def configured(self):
+        return bool(self.api_key and self.model)
+
+    def generate(self, tool, text, instruction, target_language):
+        if not self.configured:
+            raise ProviderError("ai_not_configured", "Configure GEMINI_API_KEY no servidor.")
+
+        messages = build_ai_messages(tool, text, instruction, target_language)
+        system_text = messages[0]["content"]
+        user_text = messages[1]["content"]
+        prompt = system_text + "\n\n" + user_text
+        payload = {
+            "model": self.model,
+            "input": prompt,
+            "store": False,
+        }
+        request = urllib.request.Request(
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "x-goog-api-key": self.api_key,
+                "User-Agent": "SmartKeyboardBackend/2.0",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            try:
+                exc.read(4096)
+            except Exception:
+                pass
+            if code in (401, 403):
+                raise ProviderError("ai_provider_auth_error", "A Gemini recusou a chave configurada. Confira GEMINI_API_KEY. Os créditos foram estornados.")
+            if code == 429:
+                raise ProviderError("ai_provider_rate_limited", "A Gemini atingiu o limite de uso. Tente novamente mais tarde. Os créditos foram estornados.")
+            raise ProviderError("ai_provider_error", "A Gemini retornou um erro. Os créditos foram estornados.")
+        except (socket.timeout, TimeoutError):
+            raise ProviderError("ai_timeout", "A Gemini demorou para responder. Os créditos foram estornados.")
+        except urllib.error.URLError as exc:
+            if isinstance(getattr(exc, "reason", None), (socket.timeout, TimeoutError)):
+                raise ProviderError("ai_timeout", "A Gemini demorou para responder. Os créditos foram estornados.")
+            raise ProviderError("ai_provider_unavailable", "Não foi possível conectar à Gemini. Os créditos foram estornados.")
+        except Exception:
+            raise ProviderError("ai_provider_unavailable", "Não foi possível conectar à Gemini. Os créditos foram estornados.")
+
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+            output_text = obj.get("output_text")
+            if not isinstance(output_text, str) or not output_text.strip():
+                parts = []
+                for step in obj.get("steps", []):
+                    if isinstance(step, dict) and step.get("type") == "model_output":
+                        for part in step.get("content", []):
+                            if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                                parts.append(part["text"])
+                output_text = "\n".join(parts)
+            if not isinstance(output_text, str) or not output_text.strip():
+                raise ValueError("Resposta sem texto")
+            return output_text.strip()
+        except Exception:
+            raise ProviderError("ai_invalid_response", "A Gemini retornou uma resposta vazia ou inválida. Os créditos foram estornados.")
+
+
 def build_provider_from_env(config):
+    ai_cfg = config.get("ai") or {}
+    timeout = float(ai_cfg.get("timeout_seconds", 60))
+
+    # Gemini tem prioridade quando GEMINI_API_KEY estiver definida.
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        gemini_model = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen").strip()
+        return GeminiInteractionsProvider(gemini_key, gemini_model, timeout)
+
+    # Mantém compatibilidade com o provedor OpenAI-compatible anterior.
     api_key = os.environ.get("AI_API_KEY", "").strip()
     base_url = os.environ.get("AI_API_BASE_URL", "").strip()
     model = os.environ.get("AI_MODEL", "").strip()
-    ai_cfg = config.get("ai") or {}
     name = os.environ.get("AI_PROVIDER_NAME", "").strip() or str(ai_cfg.get("provider_name") or "openai-compatible")
-    timeout = float(ai_cfg.get("timeout_seconds", 60))
     max_tokens = int(ai_cfg.get("max_output_tokens", 900))
     return OpenAiCompatibleProvider(api_key, base_url, model, name, timeout, max_tokens)
 
@@ -1083,7 +1169,7 @@ class BackendApp:
             raise ApiError(
                 503,
                 "ai_not_configured",
-                "A IA não está configurada no servidor. Configure AI_API_KEY, AI_API_BASE_URL e AI_MODEL no backend.",
+                "A IA não está configurada no servidor. Configure GEMINI_API_KEY (e opcionalmente GEMINI_MODEL) ou as variáveis AI_API_KEY, AI_API_BASE_URL e AI_MODEL.",
             )
 
         tool_id = body.get("tool")
@@ -1835,7 +1921,7 @@ def main():
         % ("sim" if app.ai_configured else "não", "sim" if app.purchases_configured else "não")
     )
     if not app.ai_configured:
-        sys.stderr.write("  Dica: defina AI_API_KEY, AI_API_BASE_URL e AI_MODEL para ativar a IA.\n")
+        sys.stderr.write("  Dica: defina GEMINI_API_KEY (e opcionalmente GEMINI_MODEL) ou as variáveis AI_API_KEY, AI_API_BASE_URL e AI_MODEL.\n")
     if not app.purchases_configured:
         sys.stderr.write(
             "  Dica: instale google-auth e google-api-python-client e defina GOOGLE_PLAY_SERVICE_ACCOUNT_JSON para validar compras.\n"
