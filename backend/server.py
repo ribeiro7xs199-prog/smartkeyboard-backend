@@ -251,9 +251,12 @@ def build_ai_messages(tool, text, instruction, target_language):
         user = text
     elif tool == "creative":
         system = (
-            "Você é um assistente criativo. Gere conteúdo criativo, original e útil em português "
-            "do Brasil a partir da solicitação do usuário. Quando fizer sentido, apresente opções "
-            "numeradas. Responda somente com o conteúdo."
+            "Você é um assistente de escrita que cria uma única resposta pronta para ser usada. "
+            "Interprete a solicitação e produza somente UMA versão final, natural, direta e adequada "
+            "ao contexto, em português do Brasil. Se o usuário fornecer uma frase ou mensagem curta, "
+            "transforme-a em uma única mensagem bem escrita, mantendo a intenção e o tom. "
+            "Não gere alternativas, listas, opções numeradas, títulos, introduções, explicações "
+            "ou comentários. Não diga para o usuário escolher. Entregue apenas o texto final."
         )
         user = text + (f"\n\nDetalhes: {instruction}" if instruction else "")
     else:
