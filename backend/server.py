@@ -14,7 +14,7 @@ Os textos gerados são apagados do banco após `result_ttl_seconds` (1 hora).
 
 Variáveis de ambiente:
   HOST, PORT, SMARTKEYBOARD_DB, SMARTKEYBOARD_CONFIG
-  AI_API_KEY, AI_API_BASE_URL, AI_MODEL, AI_PROVIDER_NAME
+  GROQ_API_KEY, GROQ_MODEL, GROQ_MAX_COMPLETION_TOKENS
   GOOGLE_PLAY_SERVICE_ACCOUNT_JSON, GOOGLE_PLAY_PACKAGE_NAME
 """
 
@@ -114,7 +114,7 @@ def default_config():
         "result_ttl_seconds": 3600,
         "allow_test_purchases": False,
         "package_name": "com.smartkeyboard.app",
-        "ai": {"provider_name": "openai-compatible", "timeout_seconds": 60, "max_output_tokens": 900},
+        "ai": {"provider_name": "groq", "timeout_seconds": 60, "max_output_tokens": 900},
         "tools": copy.deepcopy(DEFAULT_TOOLS),
         "packages": copy.deepcopy(DEFAULT_PACKAGES),
     }
@@ -261,30 +261,31 @@ def build_ai_messages(tool, text, instruction, target_language):
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-class OpenAiCompatibleProvider:
-    """Cliente HTTP para /chat/completions de provedores compatíveis com OpenAI."""
+class GroqProvider:
+    """Cliente HTTP para a API Groq compatível com OpenAI."""
 
-    def __init__(self, api_key, base_url, model, name="openai-compatible", timeout=60.0, max_tokens=900):
+    def __init__(self, api_key, model="openai/gpt-oss-20b", timeout=60.0, max_completion_tokens=900):
         self.api_key = (api_key or "").strip()
-        self.base_url = (base_url or "").strip().rstrip("/")
-        self.model = (model or "").strip()
-        self.name = (name or "openai-compatible").strip()
+        self.model = (model or "openai/gpt-oss-20b").strip()
+        self.name = "groq"
+        self.base_url = "https://api.groq.com/openai/v1"
         self.timeout = float(timeout)
-        self.max_tokens = int(max_tokens)
+        self.max_completion_tokens = int(max_completion_tokens)
 
     @property
     def configured(self):
-        return bool(self.api_key and self.base_url and self.model)
+        return bool(self.api_key and self.model)
 
     def generate(self, tool, text, instruction, target_language):
         if not self.configured:
-            raise ProviderError("ai_not_configured", "A IA não está configurada no servidor.")
+            raise ProviderError("ai_not_configured", "Configure GROQ_API_KEY no servidor.")
         messages = build_ai_messages(tool, text, instruction, target_language)
         payload = {
             "model": self.model,
             "messages": messages,
             "temperature": 0.3,
-            "max_tokens": self.max_tokens,
+            "max_completion_tokens": self.max_completion_tokens,
+            "include_reasoning": False,
         }
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(
@@ -308,224 +309,42 @@ class OpenAiCompatibleProvider:
             except Exception:
                 pass
             if code in (401, 403):
-                raise ProviderError(
-                    "ai_provider_auth_error",
-                    "O provedor de IA recusou a credencial configurada no servidor. Os créditos desta ação foram estornados.",
-                )
+                raise ProviderError("ai_provider_auth_error", "A Groq recusou a chave configurada. Confira GROQ_API_KEY. Os créditos desta ação foram estornados.")
             if code == 429:
-                raise ProviderError(
-                    "ai_provider_rate_limited",
-                    "O provedor de IA atingiu o limite de uso. Tente novamente em instantes. Os créditos desta ação foram estornados.",
-                )
-            raise ProviderError(
-                "ai_provider_error",
-                "O provedor de IA retornou um erro. Os créditos desta ação foram estornados.",
-            )
+                raise ProviderError("ai_provider_rate_limited", "A Groq atingiu o limite de uso. Tente novamente em instantes. Os créditos desta ação foram estornados.")
+            raise ProviderError("ai_provider_error", "A Groq retornou um erro. Os créditos desta ação foram estornados.")
         except (socket.timeout, TimeoutError):
-            raise ProviderError(
-                "ai_timeout",
-                "O provedor de IA demorou para responder. Os créditos desta ação foram estornados.",
-            )
+            raise ProviderError("ai_timeout", "A Groq demorou para responder. Os créditos desta ação foram estornados.")
         except urllib.error.URLError as exc:
             if isinstance(getattr(exc, "reason", None), (socket.timeout, TimeoutError)):
-                raise ProviderError(
-                    "ai_timeout",
-                    "O provedor de IA demorou para responder. Os créditos desta ação foram estornados.",
-                )
-            raise ProviderError(
-                "ai_provider_unavailable",
-                "Não foi possível conectar ao provedor de IA. Os créditos desta ação foram estornados.",
-            )
+                raise ProviderError("ai_timeout", "A Groq demorou para responder. Os créditos desta ação foram estornados.")
+            raise ProviderError("ai_provider_unavailable", "Não foi possível conectar à Groq. Os créditos desta ação foram estornados.")
         except Exception:
-            raise ProviderError(
-                "ai_provider_unavailable",
-                "Não foi possível conectar ao provedor de IA. Os créditos desta ação foram estornados.",
-            )
+            raise ProviderError("ai_provider_unavailable", "Não foi possível conectar à Groq. Os créditos desta ação foram estornados.")
         try:
             obj = json.loads(raw.decode("utf-8"))
-            content = obj["choices"][0]["message"]["content"]
+            content = obj["choices"][0]["message"].get("content")
             if isinstance(content, list):
-                parts = []
-                for part in content:
-                    if isinstance(part, dict) and isinstance(part.get("text"), str):
-                        parts.append(part["text"])
-                content = "".join(parts)
+                content = "".join(part["text"] for part in content if isinstance(part, dict) and isinstance(part.get("text"), str))
             if not isinstance(content, str):
                 content = ""
         except Exception:
-            raise ProviderError(
-                "ai_invalid_response",
-                "O provedor de IA retornou uma resposta inválida. Os créditos desta ação foram estornados.",
-            )
+            raise ProviderError("ai_invalid_response", "A Groq retornou uma resposta inválida. Os créditos desta ação foram estornados.")
         content = content.strip()
         if not content:
-            raise ProviderError(
-                "ai_empty_response",
-                "O provedor de IA não retornou texto. Os créditos desta ação foram estornados.",
-            )
+            raise ProviderError("ai_empty_response", "A Groq não retornou texto. Os créditos desta ação foram estornados.")
         return content
-
-
-class GeminiInteractionsProvider:
-    """Cliente REST para a Gemini Interactions API (chave mantida no backend)."""
-
-    def __init__(self, api_key, model="gemini-4-hydrogen", timeout=60.0):
-        self.api_key = (api_key or "").strip()
-        self.model = (model or "gemini-4-hydrogen").strip()
-        self.name = "gemini-interactions"
-        self.timeout = float(timeout)
-
-    @property
-    def configured(self):
-        return bool(self.api_key and self.model)
-
-    def generate(self, tool, text, instruction, target_language):
-        if not self.configured:
-            raise ProviderError("ai_not_configured", "Configure GEMINI_API_KEY no servidor.")
-
-        messages = build_ai_messages(tool, text, instruction, target_language)
-        system_text = messages[0]["content"]
-        user_text = messages[1]["content"]
-        prompt = system_text + "\n\n" + user_text
-        payload = {
-            "model": self.model,
-            "input": prompt,
-            "store": False,
-        }
-        request = urllib.request.Request(
-            "https://generativelanguage.googleapis.com/v1beta/interactions",
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "x-goog-api-key": self.api_key,
-                "User-Agent": "SmartKeyboardBackend/2.0",
-            },
-        )
-        started_at = time.monotonic()
-        raw = None
-        max_attempts = 4
-
-        for attempt in range(1, max_attempts + 1):
-            try:
-                with urllib.request.urlopen(request, timeout=self.timeout) as resp:
-                    raw = resp.read()
-                    elapsed = time.monotonic() - started_at
-                    sys.stderr.write(
-                        f"[Gemini] HTTP {getattr(resp, 'status', 200)} | "
-                        f"modelo={self.model} | tentativa={attempt}/{max_attempts} | "
-                        f"duração={elapsed:.2f}s\n"
-                    )
-                break
-            except urllib.error.HTTPError as exc:
-                code = exc.code
-                # Registra somente metadados; nunca registra chave, cabeçalhos ou prompt.
-                error_status = ""
-                error_message = ""
-                try:
-                    error_body = exc.read(4096)
-                    error_obj = json.loads(error_body.decode("utf-8", errors="replace"))
-                    error_info = error_obj.get("error", {}) if isinstance(error_obj, dict) else {}
-                    if isinstance(error_info, dict):
-                        error_status = str(error_info.get("status", ""))[:80]
-                        error_message = str(error_info.get("message", ""))[:240]
-                except Exception:
-                    pass
-
-                # 503 é indisponibilidade temporária/sobrecarga. Tenta novamente
-                # com espera progressiva antes de devolver erro ao aplicativo.
-                if code == 503 and attempt < max_attempts:
-                    delay = min(2 ** (attempt - 1), 8)
-                    elapsed = time.monotonic() - started_at
-                    sys.stderr.write(
-                        f"[Gemini] HTTP 503 temporário | modelo={self.model} | "
-                        f"tentativa={attempt}/{max_attempts} | próxima_em={delay}s | "
-                        f"status={error_status or 'indisponível'} | duração={elapsed:.2f}s\n"
-                    )
-                    time.sleep(delay)
-                    continue
-
-                elapsed = time.monotonic() - started_at
-                sys.stderr.write(
-                    f"[Gemini] HTTP {code} | modelo={self.model} | "
-                    f"tentativa={attempt}/{max_attempts} | "
-                    f"status={error_status or 'indisponível'} | "
-                    f"detalhe={error_message or 'sem detalhe'} | duração={elapsed:.2f}s\n"
-                )
-                if code in (401, 403):
-                    raise ProviderError("ai_provider_auth_error", "A Gemini recusou a chave configurada. Confira GEMINI_API_KEY. Os créditos foram estornados.")
-                if code == 429:
-                    raise ProviderError("ai_provider_rate_limited", "A Gemini atingiu o limite de uso. Tente novamente mais tarde. Os créditos foram estornados.")
-                if code == 503:
-                    raise ProviderError("ai_provider_unavailable", "A Gemini continua temporariamente sobrecarregada. Tente novamente em alguns instantes. Os créditos foram estornados.")
-                raise ProviderError("ai_provider_error", "A Gemini retornou um erro. Os créditos foram estornados.")
-            except (socket.timeout, TimeoutError):
-                elapsed = time.monotonic() - started_at
-                sys.stderr.write(
-                    f"[Gemini] TIMEOUT | modelo={self.model} | tentativa={attempt}/{max_attempts} | "
-                    f"limite={self.timeout:.0f}s | duração={elapsed:.2f}s\n"
-                )
-                raise ProviderError("ai_timeout", "A Gemini demorou para responder. Os créditos foram estornados.")
-            except urllib.error.URLError as exc:
-                elapsed = time.monotonic() - started_at
-                reason = getattr(exc, "reason", None)
-                reason_name = type(reason).__name__ if reason is not None else "desconhecido"
-                sys.stderr.write(
-                    f"[Gemini] ERRO_REDE | modelo={self.model} | "
-                    f"motivo={reason_name} | duração={elapsed:.2f}s\n"
-                )
-                if isinstance(reason, (socket.timeout, TimeoutError)):
-                    raise ProviderError("ai_timeout", "A Gemini demorou para responder. Os créditos foram estornados.")
-                raise ProviderError("ai_provider_unavailable", "Não foi possível conectar à Gemini. Os créditos foram estornados.")
-            except ProviderError:
-                raise
-            except Exception as exc:
-                elapsed = time.monotonic() - started_at
-                sys.stderr.write(
-                    f"[Gemini] ERRO_INTERNO | modelo={self.model} | "
-                    f"tipo={type(exc).__name__} | duração={elapsed:.2f}s\n"
-                )
-                raise ProviderError("ai_provider_unavailable", "Não foi possível conectar à Gemini. Os créditos foram estornados.")
-
-        if raw is None:
-            raise ProviderError("ai_provider_unavailable", "A Gemini não retornou uma resposta. Os créditos foram estornados.")
-
-        try:
-            obj = json.loads(raw.decode("utf-8"))
-            output_text = obj.get("output_text")
-            if not isinstance(output_text, str) or not output_text.strip():
-                parts = []
-                for step in obj.get("steps", []):
-                    if isinstance(step, dict) and step.get("type") == "model_output":
-                        for part in step.get("content", []):
-                            if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
-                                parts.append(part["text"])
-                output_text = "\n".join(parts)
-            if not isinstance(output_text, str) or not output_text.strip():
-                raise ValueError("Resposta sem texto")
-            return output_text.strip()
-        except Exception:
-            raise ProviderError("ai_invalid_response", "A Gemini retornou uma resposta vazia ou inválida. Os créditos foram estornados.")
 
 
 def build_provider_from_env(config):
     ai_cfg = config.get("ai") or {}
     timeout = float(ai_cfg.get("timeout_seconds", 60))
-
-    # Gemini tem prioridade quando GEMINI_API_KEY estiver definida.
-    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if gemini_key:
-        gemini_model = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen").strip()
-        return GeminiInteractionsProvider(gemini_key, gemini_model, timeout)
-
-    # Mantém compatibilidade com o provedor OpenAI-compatible anterior.
-    api_key = os.environ.get("AI_API_KEY", "").strip()
-    base_url = os.environ.get("AI_API_BASE_URL", "").strip()
-    model = os.environ.get("AI_MODEL", "").strip()
-    name = os.environ.get("AI_PROVIDER_NAME", "").strip() or str(ai_cfg.get("provider_name") or "openai-compatible")
-    max_tokens = int(ai_cfg.get("max_output_tokens", 900))
-    return OpenAiCompatibleProvider(api_key, base_url, model, name, timeout, max_tokens)
+    api_key = os.environ.get("GROQ_API_KEY", "").strip()
+    model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b").strip()
+    max_completion_tokens = int(
+        os.environ.get("GROQ_MAX_COMPLETION_TOKENS", ai_cfg.get("max_output_tokens", 900))
+    )
+    return GroqProvider(api_key, model, timeout, max_completion_tokens)
 
 
 # ---------------------------------------------------------------------------
@@ -1234,7 +1053,7 @@ class BackendApp:
             raise ApiError(
                 503,
                 "ai_not_configured",
-                "A IA não está configurada no servidor. Configure GEMINI_API_KEY (e opcionalmente GEMINI_MODEL) ou as variáveis AI_API_KEY, AI_API_BASE_URL e AI_MODEL.",
+                "A IA não está configurada no servidor. Configure GROQ_API_KEY e, opcionalmente, GROQ_MODEL.",
             )
 
         tool_id = body.get("tool")
@@ -1986,7 +1805,7 @@ def main():
         % ("sim" if app.ai_configured else "não", "sim" if app.purchases_configured else "não")
     )
     if not app.ai_configured:
-        sys.stderr.write("  Dica: defina GEMINI_API_KEY (e opcionalmente GEMINI_MODEL) ou as variáveis AI_API_KEY, AI_API_BASE_URL e AI_MODEL.\n")
+        sys.stderr.write("  Dica: defina GROQ_API_KEY e, opcionalmente, GROQ_MODEL (padrão: openai/gpt-oss-20b).\n")
     if not app.purchases_configured:
         sys.stderr.write(
             "  Dica: instale google-auth e google-api-python-client e defina GOOGLE_PLAY_SERVICE_ACCOUNT_JSON para validar compras.\n"
