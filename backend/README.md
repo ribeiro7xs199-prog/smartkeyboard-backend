@@ -377,3 +377,4 @@ Adicione nas variáveis de ambiente do serviço:
 - `GEMINI_MODEL`: opcional; padrão `gemini-4-hydrogen`, conforme a documentação usada na integração.
 
 Quando `GEMINI_API_KEY` estiver presente, o backend seleciona automaticamente a Gemini Interactions API (`POST https://generativelanguage.googleapis.com/v1beta/interactions`). A chave é enviada no cabeçalho `x-goog-api-key`; as chamadas usam `store: false`. Se a variável não estiver definida, o provedor OpenAI-compatible anterior continua disponível.
+\n\n### Diagnóstico da Gemini\n\nO backend registra nos logs apenas status HTTP, modelo, duração e metadados resumidos de erros da Gemini. Não registra a chave, cabeçalhos de autenticação nem o texto enviado pelo usuário. Use os logs do Render no momento de uma tentativa para identificar erros HTTP, timeout ou falhas de rede.\n
