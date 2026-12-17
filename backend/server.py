@@ -404,64 +404,92 @@ class GeminiInteractionsProvider:
             },
         )
         started_at = time.monotonic()
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as resp:
-                raw = resp.read()
+        raw = None
+        max_attempts = 4
+
+        for attempt in range(1, max_attempts + 1):
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as resp:
+                    raw = resp.read()
+                    elapsed = time.monotonic() - started_at
+                    sys.stderr.write(
+                        f"[Gemini] HTTP {getattr(resp, 'status', 200)} | "
+                        f"modelo={self.model} | tentativa={attempt}/{max_attempts} | "
+                        f"duração={elapsed:.2f}s\n"
+                    )
+                break
+            except urllib.error.HTTPError as exc:
+                code = exc.code
+                # Registra somente metadados; nunca registra chave, cabeçalhos ou prompt.
+                error_status = ""
+                error_message = ""
+                try:
+                    error_body = exc.read(4096)
+                    error_obj = json.loads(error_body.decode("utf-8", errors="replace"))
+                    error_info = error_obj.get("error", {}) if isinstance(error_obj, dict) else {}
+                    if isinstance(error_info, dict):
+                        error_status = str(error_info.get("status", ""))[:80]
+                        error_message = str(error_info.get("message", ""))[:240]
+                except Exception:
+                    pass
+
+                # 503 é indisponibilidade temporária/sobrecarga. Tenta novamente
+                # com espera progressiva antes de devolver erro ao aplicativo.
+                if code == 503 and attempt < max_attempts:
+                    delay = min(2 ** (attempt - 1), 8)
+                    elapsed = time.monotonic() - started_at
+                    sys.stderr.write(
+                        f"[Gemini] HTTP 503 temporário | modelo={self.model} | "
+                        f"tentativa={attempt}/{max_attempts} | próxima_em={delay}s | "
+                        f"status={error_status or 'indisponível'} | duração={elapsed:.2f}s\n"
+                    )
+                    time.sleep(delay)
+                    continue
+
                 elapsed = time.monotonic() - started_at
                 sys.stderr.write(
-                    f"[Gemini] HTTP {getattr(resp, 'status', 200)} | "
-                    f"modelo={self.model} | duração={elapsed:.2f}s\\n"
+                    f"[Gemini] HTTP {code} | modelo={self.model} | "
+                    f"tentativa={attempt}/{max_attempts} | "
+                    f"status={error_status or 'indisponível'} | "
+                    f"detalhe={error_message or 'sem detalhe'} | duração={elapsed:.2f}s\n"
                 )
-        except urllib.error.HTTPError as exc:
-            code = exc.code
-            # Registra somente metadados do erro; nunca registra chave, cabeçalhos ou prompt.
-            error_status = ""
-            error_message = ""
-            try:
-                error_body = exc.read(4096)
-                error_obj = json.loads(error_body.decode("utf-8", errors="replace"))
-                error_info = error_obj.get("error", {}) if isinstance(error_obj, dict) else {}
-                if isinstance(error_info, dict):
-                    error_status = str(error_info.get("status", ""))[:80]
-                    error_message = str(error_info.get("message", ""))[:240]
-            except Exception:
-                pass
-            elapsed = time.monotonic() - started_at
-            sys.stderr.write(
-                f"[Gemini] HTTP {code} | modelo={self.model} | "
-                f"status={error_status or 'indisponível'} | "
-                f"detalhe={error_message or 'sem detalhe'} | duração={elapsed:.2f}s\\n"
-            )
-            if code in (401, 403):
-                raise ProviderError("ai_provider_auth_error", "A Gemini recusou a chave configurada. Confira GEMINI_API_KEY. Os créditos foram estornados.")
-            if code == 429:
-                raise ProviderError("ai_provider_rate_limited", "A Gemini atingiu o limite de uso. Tente novamente mais tarde. Os créditos foram estornados.")
-            raise ProviderError("ai_provider_error", "A Gemini retornou um erro. Os créditos foram estornados.")
-        except (socket.timeout, TimeoutError):
-            elapsed = time.monotonic() - started_at
-            sys.stderr.write(
-                f"[Gemini] TIMEOUT | modelo={self.model} | limite={self.timeout:.0f}s | "
-                f"duração={elapsed:.2f}s\\n"
-            )
-            raise ProviderError("ai_timeout", "A Gemini demorou para responder. Os créditos foram estornados.")
-        except urllib.error.URLError as exc:
-            elapsed = time.monotonic() - started_at
-            reason = getattr(exc, "reason", None)
-            reason_name = type(reason).__name__ if reason is not None else "desconhecido"
-            sys.stderr.write(
-                f"[Gemini] ERRO_REDE | modelo={self.model} | "
-                f"motivo={reason_name} | duração={elapsed:.2f}s\\n"
-            )
-            if isinstance(reason, (socket.timeout, TimeoutError)):
+                if code in (401, 403):
+                    raise ProviderError("ai_provider_auth_error", "A Gemini recusou a chave configurada. Confira GEMINI_API_KEY. Os créditos foram estornados.")
+                if code == 429:
+                    raise ProviderError("ai_provider_rate_limited", "A Gemini atingiu o limite de uso. Tente novamente mais tarde. Os créditos foram estornados.")
+                if code == 503:
+                    raise ProviderError("ai_provider_unavailable", "A Gemini continua temporariamente sobrecarregada. Tente novamente em alguns instantes. Os créditos foram estornados.")
+                raise ProviderError("ai_provider_error", "A Gemini retornou um erro. Os créditos foram estornados.")
+            except (socket.timeout, TimeoutError):
+                elapsed = time.monotonic() - started_at
+                sys.stderr.write(
+                    f"[Gemini] TIMEOUT | modelo={self.model} | tentativa={attempt}/{max_attempts} | "
+                    f"limite={self.timeout:.0f}s | duração={elapsed:.2f}s\n"
+                )
                 raise ProviderError("ai_timeout", "A Gemini demorou para responder. Os créditos foram estornados.")
-            raise ProviderError("ai_provider_unavailable", "Não foi possível conectar à Gemini. Os créditos foram estornados.")
-        except Exception as exc:
-            elapsed = time.monotonic() - started_at
-            sys.stderr.write(
-                f"[Gemini] ERRO_INTERNO | modelo={self.model} | "
-                f"tipo={type(exc).__name__} | duração={elapsed:.2f}s\\n"
-            )
-            raise ProviderError("ai_provider_unavailable", "Não foi possível conectar à Gemini. Os créditos foram estornados.")
+            except urllib.error.URLError as exc:
+                elapsed = time.monotonic() - started_at
+                reason = getattr(exc, "reason", None)
+                reason_name = type(reason).__name__ if reason is not None else "desconhecido"
+                sys.stderr.write(
+                    f"[Gemini] ERRO_REDE | modelo={self.model} | "
+                    f"motivo={reason_name} | duração={elapsed:.2f}s\n"
+                )
+                if isinstance(reason, (socket.timeout, TimeoutError)):
+                    raise ProviderError("ai_timeout", "A Gemini demorou para responder. Os créditos foram estornados.")
+                raise ProviderError("ai_provider_unavailable", "Não foi possível conectar à Gemini. Os créditos foram estornados.")
+            except ProviderError:
+                raise
+            except Exception as exc:
+                elapsed = time.monotonic() - started_at
+                sys.stderr.write(
+                    f"[Gemini] ERRO_INTERNO | modelo={self.model} | "
+                    f"tipo={type(exc).__name__} | duração={elapsed:.2f}s\n"
+                )
+                raise ProviderError("ai_provider_unavailable", "Não foi possível conectar à Gemini. Os créditos foram estornados.")
+
+        if raw is None:
+            raise ProviderError("ai_provider_unavailable", "A Gemini não retornou uma resposta. Os créditos foram estornados.")
 
         try:
             obj = json.loads(raw.decode("utf-8"))
